@@ -21,8 +21,7 @@ struct MacDegreePlanAddCourse: View {
     @Environment(UserDataStore.self) private var userData
 
     @State private var text: String
-    @State private var results: [SearchResult] = []
-    @State private var isSearching = false
+    @State private var completed: AddCourseSearch.Completed?
     @State private var highlighted: CourseKey?
     @FocusState private var searchIsFocused: Bool
 
@@ -44,6 +43,23 @@ struct MacDegreePlanAddCourse: View {
     /// The catalog behind saved and recent courses: the semester's, else the newest on this Mac.
     private var searchIndex: CatalogIndex? { termIndex ?? catalog.degreePlanSnapshot().reference }
 
+    /// What the screen is asking for now: the text against the catalogs it would search.
+    /// Nil while the text is empty or the semester is missing.
+    private var currentRequest: AddCourseSearch.Request? {
+        guard let term, !trimmedText.isEmpty else { return nil }
+        return catalog.degreePlanSnapshot().addCourseRequest(query: trimmedText, semester: term)
+    }
+
+    /// Search results, only while they answer the current text and catalogs. During the
+    /// debounce, or after the semester's catalog loads, they are empty rather than stale.
+    private var results: [SearchResult] { completed?.results(for: currentRequest) ?? [] }
+
+    /// Whether a search for the current text and catalogs hasn't finished yet.
+    private var isSearching: Bool {
+        guard let request = currentRequest else { return false }
+        return completed?.request != request
+    }
+
     /// The courses listed now, in order: search results, or saved and recent courses.
     private var listed: [Course] {
         guard let index = searchIndex, plan != nil, term != nil else { return [] }
@@ -64,7 +80,7 @@ struct MacDegreePlanAddCourse: View {
             content
         }
         .frame(width: 540, height: 500)
-        .task(id: text) { await runSearch() }
+        .task(id: currentRequest) { await runSearch() }
         .task {
             // Focus once the popover is on screen.
             try? await Task.sleep(for: .milliseconds(150))
@@ -279,7 +295,8 @@ struct MacDegreePlanAddCourse: View {
     private func addHighlighted() {
         let courses = listed
         guard let course = courses.first(where: { $0.key == highlighted }) ?? courses.first else {
-            if !isSearching, let key = AddCourseSearch.codeKey(from: trimmedText) { addByCode(key) }
+            // An empty list is only an answer once the search for this text and catalogs is done.
+            if currentRequest != nil, !isSearching, let key = AddCourseSearch.codeKey(from: trimmedText) { addByCode(key) }
             return
         }
         add(course)
@@ -308,20 +325,15 @@ struct MacDegreePlanAddCourse: View {
     private func runSearch() async {
         let query = trimmedText
         guard !query.isEmpty else {
-            results = []
-            isSearching = false
+            completed = nil
             highlighted = nil
             return
         }
-        isSearching = true
         try? await Task.sleep(for: .milliseconds(180))
-        guard !Task.isCancelled else { return }
-
-        guard let term else { return }
+        guard !Task.isCancelled, let term else { return }
         let found = await catalog.degreePlanSnapshot().searchForAdding(SearchQuery(text: query), semester: term)
         guard !Task.isCancelled else { return }
-        results = found
-        highlighted = results.first?.course.key
-        isSearching = false
+        completed = found
+        highlighted = found.results.first?.course.key
     }
 }

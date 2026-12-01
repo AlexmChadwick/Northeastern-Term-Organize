@@ -20,8 +20,7 @@ struct DegreePlanAddCourseSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var text = ""
-    @State private var results: [SearchResult] = []
-    @State private var isSearching = false
+    @State private var completed: AddCourseSearch.Completed?
     @State private var haptic = DegreePlanHaptic()
 
     private var plan: DegreePlan? { userData.degreePlan(id: planID) }
@@ -33,6 +32,23 @@ struct DegreePlanAddCourseSheet: View {
 
     /// The catalog behind saved and recent courses: the semester's, else the newest on the device.
     private var searchIndex: CatalogIndex? { termIndex ?? catalog.degreePlanSnapshot().reference }
+
+    /// What the screen is asking for now: the text against the catalogs it would search.
+    /// Nil while the text is empty or the semester is missing.
+    private var currentRequest: AddCourseSearch.Request? {
+        guard let term, !trimmedText.isEmpty else { return nil }
+        return catalog.degreePlanSnapshot().addCourseRequest(query: trimmedText, semester: term)
+    }
+
+    /// Search results, only while they answer the current text and catalogs. During the
+    /// debounce, or after the semester's catalog loads, they are empty rather than stale.
+    private var results: [SearchResult] { completed?.results(for: currentRequest) ?? [] }
+
+    /// Whether a search for the current text and catalogs hasn't finished yet.
+    private var isSearching: Bool {
+        guard let request = currentRequest else { return false }
+        return completed?.request != request
+    }
 
     var body: some View {
         NavigationStack {
@@ -51,7 +67,7 @@ struct DegreePlanAddCourseSheet: View {
         }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
-        .task(id: text) { await runSearch() }
+        .task(id: currentRequest) { await runSearch() }
         .degreePlanHaptic(haptic)
     }
 
@@ -249,7 +265,7 @@ struct DegreePlanAddCourseSheet: View {
 
     /// Return in the search field adds the typed code when nothing in the catalogs matched it.
     private func addByCodeIfUnlisted() {
-        guard !isSearching, results.isEmpty, let key = AddCourseSearch.codeKey(from: trimmedText) else { return }
+        guard currentRequest != nil, !isSearching, results.isEmpty, let key = AddCourseSearch.codeKey(from: trimmedText) else { return }
         addByCode(key)
     }
 
@@ -271,18 +287,13 @@ struct DegreePlanAddCourseSheet: View {
     private func runSearch() async {
         let query = trimmedText
         guard !query.isEmpty else {
-            results = []
-            isSearching = false
+            completed = nil
             return
         }
-        isSearching = true
         try? await Task.sleep(nanoseconds: 180_000_000)
-        guard !Task.isCancelled else { return }
-
-        guard let term else { return }
+        guard !Task.isCancelled, let term else { return }
         let found = await catalog.degreePlanSnapshot().searchForAdding(SearchQuery(text: query), semester: term)
         guard !Task.isCancelled else { return }
-        results = found
-        isSearching = false
+        completed = found
     }
 }

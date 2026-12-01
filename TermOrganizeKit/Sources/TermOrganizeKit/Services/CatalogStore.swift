@@ -32,6 +32,9 @@ final class CatalogStore {
 
     /// Terms to offer in pickers (Banner's list merged with local catalogs), newest first.
     private(set) var terms: [Term] = []
+    /// Whether a Banner term fetch has succeeded this session. `terms` can be filled from
+    /// cached or local data without it, so it can't say whether a semester is posted.
+    private(set) var bannerTermsConfirmed = false
     private(set) var selectedTermCode: String?
     /// Index for the selected term.
     private(set) var index: CatalogIndex?
@@ -100,9 +103,11 @@ final class CatalogStore {
         }
 
         Task {
-            if let remote = try? await repository.remoteTerms() {
+            // The cached terms were merged above, so only a live answer is new.
+            if let remote = try? await repository.liveRemoteTerms() {
                 let localCodes = await repository.localTermCodes()
                 mergeTerms(remote: remote, localCodes: localCodes)
+                bannerTermsConfirmed = true
             }
         }
     }

@@ -58,15 +58,21 @@ actor CatalogRepository {
 
     private static let cachedTermsKey = "CatalogRepository.remoteTerms"
 
+    /// Banner's terms, fetched now and cached. Throws when Banner can't be reached; unlike
+    /// `remoteTerms()` it never answers from the cache.
+    func liveRemoteTerms() async throws -> [Term] {
+        let terms = try await client.fetchTerms(max: 40)
+        if let data = try? JSONEncoder().encode(terms) {
+            UserDefaults.standard.set(data, forKey: Self.cachedTermsKey)
+        }
+        return terms
+    }
+
     /// Terms Banner currently lists, newest first. Falls back to the last
     /// successful response when offline.
     func remoteTerms() async throws -> [Term] {
         do {
-            let terms = try await client.fetchTerms(max: 40)
-            if let data = try? JSONEncoder().encode(terms) {
-                UserDefaults.standard.set(data, forKey: Self.cachedTermsKey)
-            }
-            return terms
+            return try await liveRemoteTerms()
         } catch {
             if let cached = cachedRemoteTerms() { return cached }
             throw error

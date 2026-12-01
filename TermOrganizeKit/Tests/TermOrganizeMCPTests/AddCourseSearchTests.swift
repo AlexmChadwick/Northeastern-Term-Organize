@@ -71,6 +71,13 @@ import Testing
         #expect(AddCourseSearch.codeKey(from: "CS 1") == CourseKey(subject: "CS", number: "1"))
     }
 
+    @Test func codeRejectsLettersThatUppercaseToASCII() {
+        // "\u{017F}" (long s) uppercases to S, and "\u{00DF}" (sharp s) to SS.
+        #expect(AddCourseSearch.codeKey(from: "c\u{017F} 1") == nil)
+        #expect(AddCourseSearch.codeKey(from: "\u{00DF} 1") == nil)
+        #expect(AddCourseSearch.codeKey(from: "cs 1") == CourseKey(subject: "CS", number: "1"))
+    }
+
     private func index(_ termCode: String, _ description: String, courses: [Course]) -> CatalogIndex {
         CatalogIndex.build(TermCatalog(
             term: Term(code: termCode, bannerDescription: description),
@@ -86,8 +93,7 @@ import Testing
         let newer = index("202810", "Fall 2028 Semester", courses: [course("1000", title: "Newer")])
         let older = index("202730", "Spring 2027 Semester", courses: [course("2000", title: "Older")])
         let chosen = AddCourseSearch.catalogs([newer, older], ownTermCode: "202730")
-        #expect(chosen.searched.map(\.term.code) == ["202730"])
-        #expect(!chosen.isMerged)
+        #expect(chosen.map(\.term.code) == ["202730"])
     }
 
     @Test func allCatalogsAreSearchedWhenTheOwnTermIsNotLoaded() {
@@ -95,8 +101,7 @@ import Testing
         let older = index("202730", "Spring 2027 Semester", courses: [course("2000", title: "Older")])
         for own in [nil, "202750"] as [String?] {
             let chosen = AddCourseSearch.catalogs([newer, older], ownTermCode: own)
-            #expect(chosen.searched.map(\.term.code) == ["202810", "202730"])
-            #expect(chosen.isMerged)
+            #expect(chosen.map(\.term.code) == ["202810", "202730"])
         }
     }
 
@@ -104,8 +109,35 @@ import Testing
         let newer = index("202810", "Fall 2028 Semester", courses: [course("1000", title: "Zebra Studies")])
         let older = index("202730", "Spring 2027 Semester", courses: [course("2000", title: "Zebra Husbandry")])
         let own = AddCourseSearch.search(SearchQuery(text: "zebra"), in: [newer, older], ownTermCode: "202730")
-        #expect(own.results.map(\.course.number) == ["2000"])
+        #expect(own.map(\.course.number) == ["2000"])
         let all = AddCourseSearch.search(SearchQuery(text: "zebra"), in: [newer, older], ownTermCode: nil)
-        #expect(Set(all.results.map(\.course.number)) == ["1000", "2000"])
+        #expect(Set(all.map(\.course.number)) == ["1000", "2000"])
+    }
+
+    @Test func resultsAnswerOnlyTheirOwnRequest() {
+        let newer = index("202810", "Fall 2028 Semester", courses: [course("1000", title: "Zebra Studies")])
+        let older = index("202730", "Spring 2027 Semester", courses: [course("2000", title: "Zebra Husbandry")])
+        let merged = AddCourseSearch.request(query: "zebra", indexes: [newer, older], ownTermCode: nil)
+        let own = AddCourseSearch.request(query: "zebra", indexes: [newer, older], ownTermCode: "202730")
+        #expect(merged.termCodes == ["202810", "202730"])
+        #expect(own.termCodes == ["202730"])
+        let found = AddCourseSearch.search(SearchQuery(text: "zebra"), in: [newer, older], ownTermCode: nil)
+        let completed = AddCourseSearch.Completed(request: merged, results: found)
+        #expect(completed.results(for: merged).count == 2)
+        // The semester's catalog loaded with the text unchanged: merged results no longer apply.
+        #expect(completed.results(for: own).isEmpty)
+        // The text changed during the debounce: the previous query's results no longer apply.
+        let typed = AddCourseSearch.request(query: "zebra h", indexes: [newer, older], ownTermCode: nil)
+        #expect(completed.results(for: typed).isEmpty)
+        #expect(completed.results(for: nil).isEmpty)
+    }
+
+    @Test func noticeClaimsUnpostedOnlyAfterABannerFetch() {
+        // Offline: the term list may be filled from bundled or cached terms, yet Banner wasn't reached.
+        #expect(AddCourseSearch.Notice.decide(bannerConfirmed: false, termKnown: false, ownCatalogLoaded: false) == .couldntCheck)
+        #expect(AddCourseSearch.Notice.decide(bannerConfirmed: true, termKnown: false, ownCatalogLoaded: false) == .notPosted)
+        #expect(AddCourseSearch.Notice.decide(bannerConfirmed: false, termKnown: true, ownCatalogLoaded: false) == .notDownloaded)
+        #expect(AddCourseSearch.Notice.decide(bannerConfirmed: true, termKnown: true, ownCatalogLoaded: false) == .notDownloaded)
+        #expect(AddCourseSearch.Notice.decide(bannerConfirmed: false, termKnown: true, ownCatalogLoaded: true) == nil)
     }
 }

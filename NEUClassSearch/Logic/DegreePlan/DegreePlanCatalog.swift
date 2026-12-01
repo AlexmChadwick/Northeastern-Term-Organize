@@ -19,6 +19,8 @@ struct DegreePlanCatalogSnapshot {
     var indexes: [CatalogIndex] = []
     /// Banner's terms, newest first.
     var terms: [Term] = []
+    /// Whether a Banner term fetch has succeeded (`terms` alone may be cached or local).
+    var bannerTermsConfirmed = false
     var selectedTermCode: String?
 
     /// The newest index on hand — used for titles and prerequisite checks.
@@ -76,6 +78,56 @@ struct DegreePlanCatalogSnapshot {
         return matches.first { PlanSeason(termSeason: $0.season) == semester.season } ?? matches.first
     }
 
+    /// The loaded catalog of the semester's own Banner term, if it is on the device.
+    func index(for semester: DegreePlanTerm) -> CatalogIndex? {
+        bannerTerm(for: semester).flatMap { index(for: $0.code) }
+    }
+
+    /// The own term's code when its catalog is loaded, else nil (every catalog is searched).
+    private func addCourseOwnTermCode(for semester: DegreePlanTerm) -> String? {
+        index(for: semester)?.term.code
+    }
+
+    /// What a search for `query` in a semester would answer, for matching results to it.
+    func addCourseRequest(query: String, semester: DegreePlanTerm) -> AddCourseSearch.Request {
+        AddCourseSearch.request(query: query, indexes: indexes, ownTermCode: addCourseOwnTermCode(for: semester))
+    }
+
+    /// Searches for courses to add to a semester: its own term's catalog when loaded, else
+    /// every loaded catalog merged, newest first. The results carry the request they answer.
+    func searchForAdding(_ query: SearchQuery, semester: DegreePlanTerm) async -> AddCourseSearch.Completed {
+        let indexes = indexes
+        let ownTermCode = addCourseOwnTermCode(for: semester)
+        let request = AddCourseSearch.request(query: query.text, indexes: indexes, ownTermCode: ownTermCode)
+        let results = await Task.detached(priority: .userInitiated) {
+            AddCourseSearch.search(query, in: indexes, ownTermCode: ownTermCode)
+        }.value
+        return AddCourseSearch.Completed(request: request, results: results)
+    }
+
+    /// What to tell the user when Add Course can't search the semester's own catalog, or
+    /// nil when it can. `place` is "this Mac" or "this device". "Isn't posted yet" is said
+    /// only when Banner's term list was fetched; a list from cached or local data says
+    /// "couldn't check".
+    func addCourseNotice(for semester: DegreePlanTerm, place: String) -> String? {
+        let term = bannerTerm(for: semester)
+        let notice = AddCourseSearch.Notice.decide(
+            bannerConfirmed: bannerTermsConfirmed,
+            termKnown: term != nil,
+            ownCatalogLoaded: term.flatMap { index(for: $0.code) } != nil
+        )
+        switch notice {
+        case nil:
+            return nil
+        case .couldntCheck:
+            return "Couldn’t check whether \(semester.name) is posted on Banner, so this searches every catalog on \(place)."
+        case .notPosted:
+            return "\(semester.name) isn’t posted yet, so this searches every catalog on \(place). Its courses may differ once it is."
+        case .notDownloaded:
+            return "The \(semester.name) catalog isn’t on \(place), so this searches every catalog that is. Download it for exact results."
+        }
+    }
+
     /// The term whose course page should open for a course: the semester's own term when
     /// its catalog is on the device, else the selected term, else the newest catalog that
     /// has the course.
@@ -114,7 +166,7 @@ extension CatalogStore {
         add(readyIndex)
         for term in terms { add(cachedIndex(for: term.code)) }
         indexes.sort { $0.term.code > $1.term.code }
-        return DegreePlanCatalogSnapshot(indexes: indexes, terms: terms, selectedTermCode: selectedTermCode)
+        return DegreePlanCatalogSnapshot(indexes: indexes, terms: terms, bannerTermsConfirmed: bannerTermsConfirmed, selectedTermCode: selectedTermCode)
     }
 
     /// Loads from disk the catalogs a degree plan reads, when they aren't loaded yet: the

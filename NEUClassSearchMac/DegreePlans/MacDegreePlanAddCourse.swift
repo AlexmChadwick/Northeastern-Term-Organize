@@ -21,8 +21,7 @@ struct MacDegreePlanAddCourse: View {
     @Environment(UserDataStore.self) private var userData
 
     @State private var text: String
-    @State private var results: [SearchResult] = []
-    @State private var isSearching = false
+    @State private var completed: AddCourseSearch.Completed?
     @State private var highlighted: CourseKey?
     @FocusState private var searchIsFocused: Bool
 
@@ -38,8 +37,28 @@ struct MacDegreePlanAddCourse: View {
     private var term: DegreePlanTerm? { plan?.terms.first { $0.id == termID } }
     private var trimmedText: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-    /// The catalog searched: the selected term's, else the newest one on this Mac.
-    private var searchIndex: CatalogIndex? { catalog.readyIndex ?? catalog.degreePlanSnapshot().reference }
+    /// The semester's own catalog, when it is on this Mac.
+    private var termIndex: CatalogIndex? { term.flatMap { catalog.degreePlanSnapshot().index(for: $0) } }
+
+    /// The catalog behind saved and recent courses: the semester's, else the newest on this Mac.
+    private var searchIndex: CatalogIndex? { termIndex ?? catalog.degreePlanSnapshot().reference }
+
+    /// What the screen is asking for now: the text against the catalogs it would search.
+    /// Nil while the text is empty or the semester is missing.
+    private var currentRequest: AddCourseSearch.Request? {
+        guard let term, !trimmedText.isEmpty else { return nil }
+        return catalog.degreePlanSnapshot().addCourseRequest(query: trimmedText, semester: term)
+    }
+
+    /// Search results, only while they answer the current text and catalogs. During the
+    /// debounce, or after the semester's catalog loads, they are empty rather than stale.
+    private var results: [SearchResult] { completed?.results(for: currentRequest) ?? [] }
+
+    /// Whether a search for the current text and catalogs hasn't finished yet.
+    private var isSearching: Bool {
+        guard let request = currentRequest else { return false }
+        return completed?.request != request
+    }
 
     /// The courses listed now, in order: search results, or saved and recent courses.
     private var listed: [Course] {
@@ -61,7 +80,7 @@ struct MacDegreePlanAddCourse: View {
             content
         }
         .frame(width: 540, height: 500)
-        .task(id: text) { await runSearch() }
+        .task(id: currentRequest) { await runSearch() }
         .task {
             // Focus once the popover is on screen.
             try? await Task.sleep(for: .milliseconds(150))
@@ -103,8 +122,8 @@ struct MacDegreePlanAddCourse: View {
         if let plan, let term {
             if let index = searchIndex {
                 VStack(spacing: 0) {
-                    if !term.matches(index.term) {
-                        Label("Searching the \(index.term.name) catalog. \(term.name) courses may differ once it’s posted.", systemImage: "info.circle")
+                    if let notice = catalog.degreePlanSnapshot().addCourseNotice(for: term, place: "this Mac") {
+                        Label(notice, systemImage: "info.circle")
                             .font(.callout)
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -141,6 +160,24 @@ struct MacDegreePlanAddCourse: View {
             } else if isSearching {
                 ProgressView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let key = AddCourseSearch.codeKey(from: trimmedText) {
+                let listedElsewhere = catalog.degreePlanSnapshot().course(key) != nil
+                ContentUnavailableView {
+                    Label(termIndex != nil ? "\(key.description) isn’t in the \(term.name) catalog" : "\(key.description) isn’t in the catalogs on this Mac", systemImage: "magnifyingglass")
+                } description: {
+                    Text(listedElsewhere
+                        ? "You can still add it to \(term.name). It keeps the title and credits from another catalog."
+                        : "You can still add it to \(term.name) by its code. It is added with \(Int(AddCourseSearch.byCodeCredits)) credits; change that in the plan.")
+                    if let note = planNote(forKey: key, in: plan, term: term) {
+                        Text(note)
+                    }
+                } actions: {
+                    Button("Add \(key.description)") { addByCode(key) }
+                        .buttonStyle(.borderedProminent)
+                        .accessibilityHint(listedElsewhere
+                            ? "Adds \(key.description) to \(term.name)"
+                            : "Adds \(key.description) to \(term.name) with \(Int(AddCourseSearch.byCodeCredits)) credits")
+                }
             } else {
                 ContentUnavailableView.search(text: trimmedText)
             }
@@ -223,11 +260,15 @@ struct MacDegreePlanAddCourse: View {
 
     /// A non-blocking note when the plan already has this number. Adding still keeps another copy.
     private func planNote(for course: Course, in plan: DegreePlan, term: DegreePlanTerm) -> String? {
-        if term.courses.contains(where: { $0.key == course.key }) {
+        planNote(forKey: course.key, in: plan, term: term)
+    }
+
+    private func planNote(forKey key: CourseKey, in plan: DegreePlan, term: DegreePlanTerm) -> String? {
+        if term.courses.contains(where: { $0.key == key }) {
             return "Already in \(term.name). Adding it again keeps both copies."
         }
-        if plan.completedKeys.contains(course.key) { return "Already in your completed courses. Each copy still counts." }
-        if let other = plan.terms.first(where: { $0.id != term.id && $0.courses.contains { $0.key == course.key } }) {
+        if plan.completedKeys.contains(key) { return "Already in your completed courses. Each copy still counts." }
+        if let other = plan.terms.first(where: { $0.id != term.id && $0.courses.contains { $0.key == key } }) {
             return "Already planned in \(other.name). Each copy still counts."
         }
         return nil
@@ -253,7 +294,11 @@ struct MacDegreePlanAddCourse: View {
 
     private func addHighlighted() {
         let courses = listed
-        guard let course = courses.first(where: { $0.key == highlighted }) ?? courses.first else { return }
+        guard let course = courses.first(where: { $0.key == highlighted }) ?? courses.first else {
+            // An empty list is only an answer once the search for this text and catalogs is done.
+            if currentRequest != nil, !isSearching, let key = AddCourseSearch.codeKey(from: trimmedText) { addByCode(key) }
+            return
+        }
         add(course)
     }
 
@@ -263,34 +308,32 @@ struct MacDegreePlanAddCourse: View {
         editor.perform("Add \(course.key)") { DegreePlanEditing.add(entry, toTerm: termID, in: &$0) }
     }
 
+    /// Adds a course by its code. A catalog that lists it supplies the title and credits;
+    /// otherwise it is added with `AddCourseSearch.byCodeCredits`.
+    private func addByCode(_ key: CourseKey) {
+        guard term != nil else { return }
+        if let course = catalog.degreePlanSnapshot().course(key) {
+            add(course)
+            return
+        }
+        let entry = DegreePlanCourse(key: key, title: key.description, credits: AddCourseSearch.byCodeCredits)
+        editor.perform("Add \(key.description)") { DegreePlanEditing.add(entry, toTerm: termID, in: &$0) }
+    }
+
     // MARK: Search
 
     private func runSearch() async {
         let query = trimmedText
         guard !query.isEmpty else {
-            results = []
-            isSearching = false
+            completed = nil
             highlighted = nil
             return
         }
-        isSearching = true
         try? await Task.sleep(for: .milliseconds(180))
+        guard !Task.isCancelled, let term else { return }
+        let found = await catalog.degreePlanSnapshot().searchForAdding(SearchQuery(text: query), semester: term)
         guard !Task.isCancelled else { return }
-
-        if catalog.readyIndex != nil {
-            let response = await catalog.search(SearchQuery(text: query))
-            guard !Task.isCancelled else { return }
-            results = response.results
-        } else if let index = catalog.degreePlanSnapshot().reference {
-            let response = await Task.detached(priority: .userInitiated) {
-                SearchEngine.search(SearchQuery(text: query), in: index)
-            }.value
-            guard !Task.isCancelled else { return }
-            results = response.results
-        } else {
-            results = []
-        }
-        highlighted = results.first?.course.key
-        isSearching = false
+        completed = found
+        highlighted = found.results.first?.course.key
     }
 }

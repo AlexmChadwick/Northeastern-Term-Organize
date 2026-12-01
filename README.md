@@ -28,6 +28,15 @@ This repository's published release is the Mac app. iPhone and iPad builds come 
 2. Unzip it and drag **Term Organize** into Applications.
 3. Open it. The release notes say the notarized build opens without extra steps.
 
+## Install on iPhone and iPad
+
+Term Organize is not on the App Store or TestFlight, so on iPhone and iPad you build it yourself and sideload it:
+
+1. Open `NEUClassSearch.xcodeproj` in Xcode on a Mac.
+2. Pick the `NEUClassSearch` scheme and your connected device.
+3. Under Signing & Capabilities, choose your own team. A free Apple ID works, but apps signed with a free account expire after 7 days and need to be rebuilt.
+4. Press Run. If the device asks, trust your developer profile in Settings > General > VPN & Device Management.
+
 ## Features
 
 Everything below is in the source on `main`. The path is where to start reading.
@@ -96,6 +105,12 @@ swift test
 `Package.swift` declares macOS 26.0 as its only platform.
 
 To rebuild a bundled catalog, run `Tools/build-catalog-snapshot.sh` with an optional term code. On macOS the script compiles with `xcrun swiftc -swift-version 5`. On Linux it needs `swiftc` and the `lzfse` command, then compresses the JSON.
+
+### iCloud sync in your own build
+
+iCloud sync needs your own signing. In Xcode, choose your development team for `NEUClassSearch`, `NEUClassSearchWidgets`, and `NEUClassSearchMac`. The iCloud (CloudKit) and Push Notifications capabilities are declared in `NEUClassSearchiOS/NEUClassSearch.entitlements` and `NEUClassSearchMac/NEUClassSearchMac.entitlements`, with the container `iCloud.com.alexchadwick.neuclasssearch`. If you change the bundle identifier, change the container in the entitlements file and the `NEUCloudKitContainerIdentifier` key in `Info.plist` together.
+
+A build run from Xcode uses CloudKit's Development database. A distribution build (Developer ID, Ad Hoc, TestFlight, or the App Store) uses Production. Before a Production client can save this app's record types, deploy the schema from Development to Production in [CloudKit Console](https://icloud.developer.apple.com). Development creates the record types on first save. Settings > iCloud shows a diagnostics line with the CloudKit environment, the account status, the last sync, and the last error. Two devices must show the same environment to see each other's data. A build without `NEUCloudKitContainerIdentifier`, or one signed without the iCloud entitlements, never touches CloudKit and Settings says sync is not set up in that build.
 
 The Mac app group used with a team signature is `832J6JB4V7.com.alexchadwick.termorganize`. The iOS app and widget group is `group.com.alexchadwick.neuclasssearch` (`TermOrganizeKit/Sources/TermOrganizeKit/Services/AppPaths.swift`, `Shared/WidgetScheduleData.swift`). Details for the MCP helper are in [`docs/MCP.md`](docs/MCP.md).
 

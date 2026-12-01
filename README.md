@@ -1,6 +1,6 @@
 # Term Organize
 
-**Term Organize is unofficial. It is not affiliated with or endorsed by Northeastern University.**
+**Term Organize is unofficial. Not affiliated with, endorsed by, or sponsored by Northeastern University or Sandbox.**
 
 The same notice is in the app (`LegalText.unofficialNotice` in `TermOrganizeKit/Sources/TermOrganizeKit/Logic/Settings/LegalText.swift`): "Not affiliated with, endorsed by, or sponsored by Northeastern University or Sandbox."
 

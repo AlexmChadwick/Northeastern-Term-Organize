@@ -82,14 +82,28 @@ struct DegreePlanCatalogSnapshot {
     }
 
     /// Searches for courses to add to a semester: its own term's catalog when loaded, else
-    /// every loaded catalog merged, newest first. `isMerged` is true for the second case.
-    func searchForAdding(_ query: SearchQuery, semester: DegreePlanTerm) async -> (results: [SearchResult], isMerged: Bool) {
-        let own = index(for: semester)
-        let searched = own.map { [$0] } ?? indexes
-        let lists = await Task.detached(priority: .userInitiated) {
-            searched.map { SearchEngine.search(query, in: $0).results }
+    /// every loaded catalog merged, newest first.
+    func searchForAdding(_ query: SearchQuery, semester: DegreePlanTerm) async -> [SearchResult] {
+        let indexes = indexes
+        let ownTermCode = index(for: semester)?.term.code
+        return await Task.detached(priority: .userInitiated) {
+            AddCourseSearch.search(query, in: indexes, ownTermCode: ownTermCode).results
         }.value
-        return (own == nil ? AddCourseSearch.merge(lists) : lists.first ?? [], own == nil)
+    }
+
+    /// What to tell the user when Add Course can't search the semester's own catalog, or
+    /// nil when it can. `place` is "this Mac" or "this device".
+    func addCourseNotice(for semester: DegreePlanTerm, place: String) -> String? {
+        if terms.isEmpty {
+            return "Couldn’t check whether \(semester.name) is posted on Banner, so this searches every catalog on \(place)."
+        }
+        guard let term = bannerTerm(for: semester) else {
+            return "\(semester.name) isn’t posted yet, so this searches every catalog on \(place). Its courses may differ once it is."
+        }
+        if index(for: term.code) == nil {
+            return "The \(semester.name) catalog isn’t on \(place), so this searches every catalog that is. Download it for exact results."
+        }
+        return nil
     }
 
     /// The term whose course page should open for a course: the semester's own term when

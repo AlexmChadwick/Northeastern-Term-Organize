@@ -62,9 +62,9 @@ struct DegreePlanAddCourseSheet: View {
         if let plan, let term {
             List {
                 if let index = searchIndex {
-                    if termIndex == nil {
+                    if let notice = catalog.degreePlanSnapshot().addCourseNotice(for: term, place: "this device") {
                         Section {
-                            Label("\(term.name) isn’t posted yet, so this searches every catalog on this device. Its courses may differ once it is.", systemImage: "info.circle")
+                            Label(notice, systemImage: "info.circle")
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                                 .listRowBackground(Color.clear)
@@ -81,13 +81,22 @@ struct DegreePlanAddCourseSheet: View {
                             }
                             .listRowBackground(Color.clear)
                         } else if let key = AddCourseSearch.codeKey(from: trimmedText) {
+                            let listedElsewhere = catalog.degreePlanSnapshot().course(key) != nil
                             ContentUnavailableView {
-                                Label("\(key.description) isn’t in the catalogs on this device", systemImage: "magnifyingglass")
+                                Label(termIndex != nil ? "\(key.description) isn’t in the \(term.name) catalog" : "\(key.description) isn’t in the catalogs on this device", systemImage: "magnifyingglass")
                             } description: {
-                                Text("You can still add it to \(term.name) by its code.")
+                                Text(listedElsewhere
+                                    ? "You can still add it to \(term.name). It keeps the title and credits from another catalog."
+                                    : "You can still add it to \(term.name) by its code. It is added with \(Int(AddCourseSearch.byCodeCredits)) credits; change that in the plan.")
+                                if let note = planNote(forKey: key, in: plan, term: term) {
+                                    Text(note)
+                                }
                             } actions: {
                                 Button("Add \(key.description)") { addByCode(key) }
                                     .buttonStyle(.borderedProminent)
+                                    .accessibilityHint(listedElsewhere
+                                        ? "Adds \(key.description) to \(term.name)"
+                                        : "Adds \(key.description) to \(term.name) with \(Int(AddCourseSearch.byCodeCredits)) credits")
                             }
                             .listRowBackground(Color.clear)
                         } else {
@@ -205,11 +214,15 @@ struct DegreePlanAddCourseSheet: View {
 
     /// A non-blocking note when the plan already has this number. Adding still keeps another copy.
     private func planNote(for course: Course, in plan: DegreePlan, term: DegreePlanTerm) -> String? {
-        if term.courses.contains(where: { $0.key == course.key }) {
+        planNote(forKey: course.key, in: plan, term: term)
+    }
+
+    private func planNote(forKey key: CourseKey, in plan: DegreePlan, term: DegreePlanTerm) -> String? {
+        if term.courses.contains(where: { $0.key == key }) {
             return "Already in \(term.name). Adding it again keeps both copies."
         }
-        if plan.completedKeys.contains(course.key) { return "Already in your completed courses. Each copy still counts." }
-        if let other = plan.terms.first(where: { $0.id != term.id && $0.courses.contains { $0.key == course.key } }) {
+        if plan.completedKeys.contains(key) { return "Already in your completed courses. Each copy still counts." }
+        if let other = plan.terms.first(where: { $0.id != term.id && $0.courses.contains { $0.key == key } }) {
             return "Already planned in \(other.name). Each copy still counts."
         }
         return nil
@@ -240,9 +253,14 @@ struct DegreePlanAddCourseSheet: View {
         addByCode(key)
     }
 
-    /// Adds a course by its code when no catalog on this device lists it.
+    /// Adds a course by its code. A catalog that lists it supplies the title and credits;
+    /// otherwise it is added with `AddCourseSearch.byCodeCredits`.
     private func addByCode(_ key: CourseKey) {
         guard term != nil else { return }
+        if let course = catalog.degreePlanSnapshot().course(key) {
+            add(course)
+            return
+        }
         let entry = DegreePlanCourse(key: key, title: key.description, credits: AddCourseSearch.byCodeCredits)
         userData.updateDegreePlan(id: planID) { DegreePlanEditing.add(entry, toTerm: termID, in: &$0) }
         haptic.fire(.success)
@@ -264,7 +282,7 @@ struct DegreePlanAddCourseSheet: View {
         guard let term else { return }
         let found = await catalog.degreePlanSnapshot().searchForAdding(SearchQuery(text: query), semester: term)
         guard !Task.isCancelled else { return }
-        results = found.results
+        results = found
         isSearching = false
     }
 }
